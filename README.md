@@ -10,9 +10,10 @@ Requires Rust and curl. No token, account login or payment is needed.
 cargo run -- gauravkangale
 cargo run -- gauravkangale --state open
 cargo run -- gauravkangale --state merged --json
+cargo run -- gauravkangale --limit 250
 ```
 
-Use any valid username. Results contain title, status, update time and link, with JSON output for other tools. The search fetches the 100 most recently updated public PRs at most; the reported total may be higher. GitHub's public REST API limits unauthenticated requests. PRScout reports API errors rather than inventing results. It never changes any repository, posts comments, or counts badges.
+Use any valid username. Results contain title, status, update time and link, with JSON output for other tools. By default, the search fetches up to 100 recently updated public PRs. Pass `--limit 1..1000` to request more or fewer, subject to GitHub’s 1,000-result search cap; the reported total may be higher. Pagination avoids duplicate URLs and flags changing or incomplete results. GitHub's public REST API limits unauthenticated requests. PRScout reports API errors rather than inventing results. It never changes any repository, posts comments, or counts badges.
 
 ## Verification
 

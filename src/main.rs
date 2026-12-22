@@ -1,11 +1,12 @@
 use serde_json::{json, Value};
 use std::{
+    collections::HashSet,
     env,
     process::{Command, ExitCode},
 };
 
 const API: &str = "https://api.github.com/search/issues";
-const HELP: &str = "Usage: prscout <github-user> [--state all|open|merged|closed] [--json]\nFetch up to 100 recently updated public pull requests. No token or write access needed.";
+const HELP: &str = "Usage: prscout <github-user> [--state all|open|merged|closed] [--limit 1..1000] [--json]\nFetch recently updated public pull requests (default 100). No token or write access needed.";
 
 fn valid_login(s: &str) -> bool {
     !s.is_empty()
@@ -55,7 +56,7 @@ fn parse_response(body: &[u8]) -> Result<Value, String> {
         json!({"total_count":total,"returned":result.len(),"incomplete_results":v["incomplete_results"].as_bool().unwrap_or(true),"pull_requests":result}),
     )
 }
-fn fetch(q: &str) -> Result<Value, String> {
+fn fetch_page(q: &str, page: usize, per_page: usize) -> Result<Value, String> {
     let output = Command::new("curl")
         .args([
             "--silent",
@@ -72,7 +73,9 @@ fn fetch(q: &str) -> Result<Value, String> {
             "--data-urlencode",
             "order=desc",
             "--data-urlencode",
-            "per_page=100",
+            &format!("per_page={per_page}"),
+            "--data-urlencode",
+            &format!("page={page}"),
             "-H",
             "Accept: application/vnd.github+json",
             "-A",
@@ -88,6 +91,61 @@ fn fetch(q: &str) -> Result<Value, String> {
     }
     parsed
 }
+fn parse_limit(value: &str) -> Result<usize, String> {
+    value
+        .parse::<usize>()
+        .ok()
+        .filter(|n| (1..=1000).contains(n))
+        .ok_or_else(|| "--limit must be an integer between 1 and 1000".to_owned())
+}
+
+fn collect_pages(
+    limit: usize,
+    mut fetch: impl FnMut(usize, usize) -> Result<Value, String>,
+) -> Result<Value, String> {
+    let per_page = limit.min(100);
+    let mut total = 0u64;
+    let mut incomplete = false;
+    let mut seen = HashSet::new();
+    let mut items = Vec::new();
+    for page in 1..=limit.div_ceil(per_page) {
+        let result = fetch(page, per_page)?;
+        let count = result["total_count"]
+            .as_u64()
+            .ok_or("Missing result count")?;
+        if page == 1 {
+            total = count;
+        } else if total != count {
+            incomplete = true;
+        }
+        incomplete |= result["incomplete_results"].as_bool() != Some(false);
+        let rows = result["pull_requests"]
+            .as_array()
+            .ok_or("Missing pull requests")?;
+        for row in rows {
+            let url = row["url"].as_str().ok_or("Missing PR URL")?;
+            if seen.insert(url.to_owned()) {
+                if items.len() < limit {
+                    items.push(row.clone());
+                }
+            } else {
+                incomplete = true;
+            }
+        }
+        if items.len() >= limit || rows.len() < per_page || (page * per_page) as u64 >= total {
+            break;
+        }
+    }
+    if (items.len() as u64) < total.min(limit as u64) {
+        incomplete = true;
+    }
+    Ok(json!({
+        "total_count": total,
+        "returned": items.len(),
+        "incomplete_results": incomplete,
+        "pull_requests": items
+    }))
+}
 fn safe_display(s: &str) -> String {
     s.chars()
         .map(|c| if c.is_control() { ' ' } else { c })
@@ -102,14 +160,17 @@ fn run() -> Result<(), String> {
     }
     let mut format_json = false;
     let mut state = String::from("all");
+    let mut limit = 100;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--json" => format_json = true,
             "--state" => state = args.next().ok_or("--state requires a value")?,
+            "--limit" => limit = parse_limit(&args.next().ok_or("--limit requires a value")?)?,
             _ => return Err(format!("Unknown argument: {arg}")),
         }
     }
-    let report = fetch(&query(&login, &state)?)?;
+    let q = query(&login, &state)?;
+    let report = collect_pages(limit, |page, per_page| fetch_page(&q, page, per_page))?;
     if format_json {
         println!(
             "{}",
@@ -122,7 +183,7 @@ fn run() -> Result<(), String> {
         report["returned"], report["total_count"]
     );
     if report["incomplete_results"].as_bool() != Some(false) {
-        eprintln!("GitHub reported incomplete search results.");
+        eprintln!("Search results may be incomplete or changed during pagination.");
     }
     for p in report["pull_requests"]
         .as_array()
@@ -180,6 +241,62 @@ mod tests {
                 ["returned"],
             0
         );
+    }
+    fn fake_page(total: u64, range: std::ops::Range<usize>) -> Value {
+        json!({
+            "total_count": total,
+            "incomplete_results": false,
+            "pull_requests": range.map(|n| json!({"url": format!("https://example.com/{n}")})).collect::<Vec<_>>()
+        })
+    }
+    #[test]
+    fn limit_validated_and_pagination_truncated() {
+        assert_eq!(parse_limit("151").unwrap(), 151);
+        for invalid in ["0", "1001", "-1", "not a number"] {
+            assert!(parse_limit(invalid).is_err());
+        }
+        let mut pages = Vec::new();
+        let result = collect_pages(151, |page, size| {
+            pages.push((page, size));
+            Ok(fake_page(250, (page - 1) * size..page * size))
+        })
+        .unwrap();
+        assert_eq!(pages, [(1, 100), (2, 100)]);
+        assert_eq!(result["returned"], 151);
+        assert_eq!(result["total_count"], 250);
+        assert_eq!(result["incomplete_results"], false);
+    }
+    #[test]
+    fn short_page_stops_before_exhausting_request_budget() {
+        let mut calls = 0;
+        let result = collect_pages(1000, |_, _| {
+            calls += 1;
+            Ok(fake_page(12, 0..12))
+        })
+        .unwrap();
+        assert_eq!(calls, 1);
+        assert_eq!(result["returned"], 12);
+        assert_eq!(result["incomplete_results"], false);
+    }
+    #[test]
+    fn duplicate_results_are_not_counted_and_flag_incomplete() {
+        let result = collect_pages(200, |page, _| {
+            Ok(fake_page(200, if page == 1 { 0..100 } else { 99..199 }))
+        })
+        .unwrap();
+        assert_eq!(result["returned"], 199);
+        assert_eq!(result["incomplete_results"], true);
+    }
+    #[test]
+    fn error_on_later_page_is_not_silently_ignored() {
+        let result = collect_pages(200, |page, _| {
+            if page == 1 {
+                Ok(fake_page(200, 0..100))
+            } else {
+                Err("rate limit".into())
+            }
+        });
+        assert_eq!(result.unwrap_err(), "rate limit");
     }
     #[test]
     fn control_chars_removed() {
