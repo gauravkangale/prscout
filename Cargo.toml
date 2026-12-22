@@ -1,0 +1,7 @@
+[package]
+name = "prscout"
+version = "0.1.0"
+edition = "2021"
+description = "Read-only command-line overview of public GitHub pull requests"
+[dependencies]
+serde_json = "=1.0.149"
