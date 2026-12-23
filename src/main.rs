@@ -301,15 +301,20 @@ fn run() -> Result<(), String> {
         .as_array()
         .ok_or("Missing pull requests")?
     {
-        println!(
-            "\n[{}] {}\n  {}",
-            p["state"].as_str().unwrap_or("?"),
-            safe_display(p["title"].as_str().unwrap_or("")),
-            safe_display(p["url"].as_str().unwrap_or(""))
-        );
+        println!("{}", format_pr(p));
     }
     Ok(())
 }
+fn format_pr(p: &Value) -> String {
+    format!(
+        "\n[{}] {}\n  Updated: {}\n  {}",
+        safe_display(p["state"].as_str().unwrap_or("?")),
+        safe_display(p["title"].as_str().unwrap_or("")),
+        safe_display(p["updated_at"].as_str().unwrap_or("unknown")),
+        safe_display(p["url"].as_str().unwrap_or(""))
+    )
+}
+
 fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
@@ -323,6 +328,14 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn text_output_includes_the_update_timestamp() {
+        let pr = json!({"state":"merged","title":"Fix bug","updated_at":"2026-12-24T01:02:03Z","url":"https://github.com/a/b/pull/1"});
+        assert_eq!(
+            format_pr(&pr),
+            "\n[merged] Fix bug\n  Updated: 2026-12-24T01:02:03Z\n  https://github.com/a/b/pull/1"
+        );
+    }
     #[test]
     fn date_filter_validates_real_calendar_dates() {
         for valid in ["2024-02-29", "2000-02-29", "2026-12-24"] {
