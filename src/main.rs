@@ -156,24 +156,60 @@ fn safe_display(s: &str) -> String {
         .map(|c| if c.is_control() || matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}') { ' ' } else { c })
         .collect()
 }
-fn run() -> Result<(), String> {
-    let mut args = env::args().skip(1);
+#[derive(Debug, PartialEq, Eq)]
+struct Options {
+    login: String,
+    state: String,
+    limit: usize,
+    format_json: bool,
+}
+
+fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<Options>, String> {
+    let mut args = args.into_iter();
     let login = args.next().ok_or(HELP)?;
     if login == "--help" || login == "-h" {
-        println!("{HELP}");
-        return Ok(());
+        return Ok(None);
     }
     let mut format_json = false;
-    let mut state = String::from("all");
-    let mut limit = 100;
+    let mut state = None;
+    let mut limit = None;
     while let Some(arg) = args.next() {
         match arg.as_str() {
-            "--json" => format_json = true,
-            "--state" => state = args.next().ok_or("--state requires a value")?,
-            "--limit" => limit = parse_limit(&args.next().ok_or("--limit requires a value")?)?,
+            "--help" | "-h" => return Ok(None),
+            "--json" if !format_json => format_json = true,
+            "--state" if state.is_none() => {
+                state = Some(args.next().ok_or("--state requires a value")?)
+            }
+            "--limit" if limit.is_none() => {
+                limit = Some(parse_limit(
+                    &args.next().ok_or("--limit requires a value")?,
+                )?)
+            }
+            "--json" | "--state" | "--limit" => return Err(format!("Repeated argument: {arg}")),
             _ => return Err(format!("Unknown argument: {arg}")),
         }
     }
+    let state = state.unwrap_or_else(|| "all".to_owned());
+    query(&login, &state)?;
+    Ok(Some(Options {
+        login,
+        state,
+        limit: limit.unwrap_or(100),
+        format_json,
+    }))
+}
+
+fn run() -> Result<(), String> {
+    let Some(Options {
+        login,
+        state,
+        limit,
+        format_json,
+    }) = parse_args(env::args().skip(1))?
+    else {
+        println!("{HELP}");
+        return Ok(());
+    };
     let q = query(&login, &state)?;
     let report = collect_pages(limit, |page, per_page| fetch_page(&q, page, per_page))?;
     if format_json {
@@ -216,6 +252,23 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn argument_parsing_detects_duplicates_and_help() {
+        let parse = |args: &[&str]| parse_args(args.iter().map(|s| s.to_string()));
+        assert_eq!(parse(&["abc", "--help"]).unwrap(), None);
+        assert_eq!(parse(&["-h"]).unwrap(), None);
+        for args in [
+            &["abc", "--json", "--json"][..],
+            &["abc", "--limit", "1", "--limit", "2"],
+            &["abc", "--state", "open", "--state", "merged"],
+            &["abc", "--state"],
+        ] {
+            assert!(parse(args).is_err());
+        }
+        let opts = parse(&["abc", "--json", "--limit", "20"]).unwrap().unwrap();
+        assert_eq!(opts.limit, 20);
+        assert!(opts.format_json);
+    }
     #[test]
     fn valid_and_invalid_login() {
         assert!(valid_login("gauravkangale"));
