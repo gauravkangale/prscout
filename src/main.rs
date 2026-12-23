@@ -40,14 +40,15 @@ fn parse_response(body: &[u8]) -> Result<Value, String> {
     for item in items {
         let url = item["html_url"].as_str().ok_or("Missing PR URL")?;
         let title = item["title"].as_str().ok_or("Missing title")?;
-        let state = if item["pull_request"]["merged_at"].is_string() {
-            "merged"
-        } else {
-            match item["state"].as_str() {
-                Some("open") => "open",
-                Some("closed") => "closed",
-                _ => return Err("Unknown PR state".into()),
-            }
+        let pr = item["pull_request"]
+            .as_object()
+            .ok_or("Missing pull request metadata")?;
+        let merged = pr.get("merged_at").ok_or("Missing merge timestamp")?;
+        let state = match (item["state"].as_str(), merged) {
+            (Some("closed"), Value::String(date)) if !date.is_empty() => "merged",
+            (Some("open"), Value::Null) => "open",
+            (Some("closed"), Value::Null) => "closed",
+            _ => return Err("Invalid PR state or merge timestamp".into()),
         };
         let updated = item["updated_at"].as_str().ok_or("Missing update time")?;
         result.push(json!({"state":state,"title":title,"url":url,"updated_at":updated}));
@@ -235,6 +236,23 @@ mod tests {
         let v = parse_response(br#"{"total_count":2,"incomplete_results":false,"items":[{"title":"A","html_url":"https://example.com/a","state":"closed","updated_at":"2026-01-01","pull_request":{"merged_at":"2026-01-01"}},{"title":"B","html_url":"https://example.com/b","state":"open","updated_at":"2026-01-01","pull_request":{"merged_at":null}}]}"#).unwrap();
         assert_eq!(v["pull_requests"][0]["state"], "merged");
         assert_eq!(v["pull_requests"][1]["state"], "open");
+    }
+    #[test]
+    fn malformed_pr_metadata_is_rejected() {
+        let base = json!({"title":"A","html_url":"https://github.com/a/b/pull/1","state":"open","updated_at":"2026-01-01"});
+        for meta in [
+            None,
+            Some(json!({})),
+            Some(json!({"merged_at":42})),
+            Some(json!({"merged_at":"2026-01-01"})),
+        ] {
+            let mut item = base.clone();
+            if let Some(meta) = meta {
+                item["pull_request"] = meta;
+            }
+            let page = json!({"total_count":1,"incomplete_results":false,"items":[item]});
+            assert!(parse_response(page.to_string().as_bytes()).is_err());
+        }
     }
     #[test]
     fn errors_and_empty_results() {
