@@ -6,7 +6,7 @@ use std::{
 };
 
 const API: &str = "https://api.github.com/search/issues";
-const HELP: &str = "Usage: prscout <github-user> [--state all|open|merged|closed] [--limit 1..1000] [--repo OWNER/REPO] [--json]\nFetch recently updated public pull requests (default 100). No token or write access needed.";
+const HELP: &str = "Usage: prscout <github-user> [--state all|open|merged|closed] [--limit 1..1000] [--repo OWNER/REPO] [--since YYYY-MM-DD] [--json]\nFetch recently updated public pull requests (default 100). No token or write access needed.";
 
 fn valid_login(s: &str) -> bool {
     !s.is_empty()
@@ -42,6 +42,36 @@ fn repository_qualifier(repo: &str) -> Result<String, String> {
         return Err("Invalid --repo: expected OWNER/REPO".into());
     }
     Ok(format!(" repo:{repo}"))
+}
+
+fn date_qualifier(date: &str) -> Result<String, String> {
+    let bytes = date.as_bytes();
+    let invalid = || "Invalid --since: expected a valid YYYY-MM-DD".to_owned();
+    if bytes.len() != 10
+        || bytes[4] != b'-'
+        || bytes[7] != b'-'
+        || !bytes
+            .iter()
+            .enumerate()
+            .all(|(i, b)| i == 4 || i == 7 || b.is_ascii_digit())
+    {
+        return Err(invalid());
+    }
+    let year: u32 = date[..4].parse().map_err(|_| invalid())?;
+    let month: u32 = date[5..7].parse().map_err(|_| invalid())?;
+    let day: u32 = date[8..].parse().map_err(|_| invalid())?;
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let max = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return Err(invalid()),
+    };
+    if year == 0 || day == 0 || day > max {
+        return Err(invalid());
+    }
+    Ok(format!(" updated:>={date}"))
 }
 
 fn parse_response(body: &[u8]) -> Result<Value, String> {
@@ -178,6 +208,7 @@ struct Options {
     limit: usize,
     format_json: bool,
     repo: Option<String>,
+    since: Option<String>,
 }
 
 fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<Options>, String> {
@@ -190,6 +221,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<Options>,
     let mut state = None;
     let mut limit = None;
     let mut repo = None;
+    let mut since = None;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--help" | "-h" => return Ok(None),
@@ -207,7 +239,12 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<Options>,
                 repository_qualifier(&value)?;
                 repo = Some(value);
             }
-            "--json" | "--state" | "--limit" | "--repo" => {
+            "--since" if since.is_none() => {
+                let value = args.next().ok_or("--since requires a value")?;
+                date_qualifier(&value)?;
+                since = Some(value);
+            }
+            "--json" | "--state" | "--limit" | "--repo" | "--since" => {
                 return Err(format!("Repeated argument: {arg}"))
             }
             _ => return Err(format!("Unknown argument: {arg}")),
@@ -221,6 +258,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<Options>,
         limit: limit.unwrap_or(100),
         format_json,
         repo,
+        since,
     }))
 }
 
@@ -231,6 +269,7 @@ fn run() -> Result<(), String> {
         limit,
         format_json,
         repo,
+        since,
     }) = parse_args(env::args().skip(1))?
     else {
         println!("{HELP}");
@@ -239,6 +278,9 @@ fn run() -> Result<(), String> {
     let mut q = query(&login, &state)?;
     if let Some(repo) = &repo {
         q.push_str(&repository_qualifier(repo)?);
+    }
+    if let Some(date) = &since {
+        q.push_str(&date_qualifier(date)?);
     }
     let report = collect_pages(limit, |page, per_page| fetch_page(&q, page, per_page))?;
     if format_json {
@@ -281,6 +323,29 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn date_filter_validates_real_calendar_dates() {
+        for valid in ["2024-02-29", "2000-02-29", "2026-12-24"] {
+            assert_eq!(
+                date_qualifier(valid).unwrap(),
+                format!(" updated:>={valid}")
+            );
+        }
+        for invalid in [
+            "2025-02-29",
+            "1900-02-29",
+            "2026-04-31",
+            "2026-13-01",
+            "2026-00-01",
+            "0000-01-01",
+            "2026-01-00",
+            "2026-1-01",
+            "2026-01-01 is:private",
+            "日本語",
+        ] {
+            assert!(date_qualifier(invalid).is_err());
+        }
+    }
     #[test]
     fn repository_filter_rejects_query_injection() {
         assert_eq!(
