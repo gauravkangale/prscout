@@ -59,9 +59,13 @@ fn parse_response(body: &[u8]) -> Result<Value, String> {
 fn fetch_page(q: &str, page: usize, per_page: usize) -> Result<Value, String> {
     let output = Command::new("curl")
         .args([
+            // Ignore .curlrc: user configuration must not introduce credentials or redirects.
+            "--disable",
             "--silent",
             "--show-error",
             "--fail-with-body",
+            "--proto",
+            "=https",
             "--max-time",
             "20",
             "--get",
