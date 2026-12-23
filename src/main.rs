@@ -153,7 +153,7 @@ fn collect_pages(
 }
 fn safe_display(s: &str) -> String {
     s.chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
+        .map(|c| if c.is_control() || matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}') { ' ' } else { c })
         .collect()
 }
 fn run() -> Result<(), String> {
@@ -207,7 +207,7 @@ fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("PRScout: {e}");
+            eprintln!("PRScout: {}", safe_display(&e));
             ExitCode::FAILURE
         }
     }
@@ -323,5 +323,7 @@ mod tests {
     #[test]
     fn control_chars_removed() {
         assert_eq!(safe_display("a\nb\x1bc"), "a b c");
+        assert_eq!(safe_display("a\u{202e}b\u{2066}c"), "a b c");
+        assert_eq!(safe_display("Élodie 日本語"), "Élodie 日本語");
     }
 }
