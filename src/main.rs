@@ -6,7 +6,7 @@ use std::{
 };
 
 const API: &str = "https://api.github.com/search/issues";
-const HELP: &str = "Usage: prscout <github-user> [--state all|open|merged|closed] [--limit 1..1000] [--json]\nFetch recently updated public pull requests (default 100). No token or write access needed.";
+const HELP: &str = "Usage: prscout <github-user> [--state all|open|merged|closed] [--limit 1..1000] [--repo OWNER/REPO] [--json]\nFetch recently updated public pull requests (default 100). No token or write access needed.";
 
 fn valid_login(s: &str) -> bool {
     !s.is_empty()
@@ -29,6 +29,21 @@ fn query(login: &str, state: &str) -> Result<String, String> {
     };
     Ok(format!("is:pr is:public author:{login}{filter}"))
 }
+fn repository_qualifier(repo: &str) -> Result<String, String> {
+    let (owner, name) = repo.split_once('/').ok_or("--repo requires OWNER/REPO")?;
+    if !valid_login(owner)
+        || name.is_empty()
+        || name.len() > 100
+        || matches!(name, "." | "..")
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    {
+        return Err("Invalid --repo: expected OWNER/REPO".into());
+    }
+    Ok(format!(" repo:{repo}"))
+}
+
 fn parse_response(body: &[u8]) -> Result<Value, String> {
     let v: Value = serde_json::from_slice(body).map_err(|e| format!("Invalid JSON: {e}"))?;
     if let Some(msg) = v.get("message").and_then(Value::as_str) {
@@ -162,6 +177,7 @@ struct Options {
     state: String,
     limit: usize,
     format_json: bool,
+    repo: Option<String>,
 }
 
 fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<Options>, String> {
@@ -173,6 +189,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<Options>,
     let mut format_json = false;
     let mut state = None;
     let mut limit = None;
+    let mut repo = None;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--help" | "-h" => return Ok(None),
@@ -185,7 +202,14 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<Options>,
                     &args.next().ok_or("--limit requires a value")?,
                 )?)
             }
-            "--json" | "--state" | "--limit" => return Err(format!("Repeated argument: {arg}")),
+            "--repo" if repo.is_none() => {
+                let value = args.next().ok_or("--repo requires a value")?;
+                repository_qualifier(&value)?;
+                repo = Some(value);
+            }
+            "--json" | "--state" | "--limit" | "--repo" => {
+                return Err(format!("Repeated argument: {arg}"))
+            }
             _ => return Err(format!("Unknown argument: {arg}")),
         }
     }
@@ -196,6 +220,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<Options>,
         state,
         limit: limit.unwrap_or(100),
         format_json,
+        repo,
     }))
 }
 
@@ -205,12 +230,16 @@ fn run() -> Result<(), String> {
         state,
         limit,
         format_json,
+        repo,
     }) = parse_args(env::args().skip(1))?
     else {
         println!("{HELP}");
         return Ok(());
     };
-    let q = query(&login, &state)?;
+    let mut q = query(&login, &state)?;
+    if let Some(repo) = &repo {
+        q.push_str(&repository_qualifier(repo)?);
+    }
     let report = collect_pages(limit, |page, per_page| fetch_page(&q, page, per_page))?;
     if format_json {
         println!(
@@ -252,6 +281,21 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn repository_filter_rejects_query_injection() {
+        assert_eq!(
+            repository_qualifier("rust-lang/rust").unwrap(),
+            " repo:rust-lang/rust"
+        );
+        for invalid in ["repo", "a/", "a/b/c", "a/b is:private", "a/..", "a/\"b"] {
+            assert!(repository_qualifier(invalid).is_err());
+        }
+        let args = ["abc", "--repo", "rust-lang/rust"].map(str::to_owned);
+        assert_eq!(
+            parse_args(args).unwrap().unwrap().repo.as_deref(),
+            Some("rust-lang/rust")
+        );
+    }
     #[test]
     fn argument_parsing_detects_duplicates_and_help() {
         let parse = |args: &[&str]| parse_args(args.iter().map(|s| s.to_string()));
