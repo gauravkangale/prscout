@@ -1,5 +1,7 @@
 # PRScout
 
+[![OpenSSF Best Practices](https://www.bestpractices.dev/projects/18687/badge)](https://www.bestpractices.dev/projects/18687)
+
 A read-only Rust CLI for tracking public GitHub pull requests across repositories. Useful for open-source contributors who want to distinguish pending, merged and closed-unmerged work without switching among repositories.
 
 ## Run
