@@ -4,9 +4,10 @@ A read-only Rust CLI for tracking public GitHub pull requests across repositorie
 
 ## Run
 
-Requires Rust 1.87 or later and curl. No token, account login or payment is needed.
+Requires Rust 1.87 or later and curl with TLS 1.2 or newer and an up-to-date CA trust store. No token, account login or payment is needed. PRScout restricts transport to HTTPS, retains certificate validation, and fails closed if the required TLS version is unavailable. The installed curl/TLS backend controls cipher and key parameters. Use a supported, updated curl installation.
 
 ```sh
+cargo run -- --version
 cargo run -- gauravkangale
 cargo run -- gauravkangale --state open
 cargo run -- gauravkangale --state merged --json

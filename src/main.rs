@@ -7,7 +7,7 @@ use std::{
 };
 
 const API: &str = "https://api.github.com/search/issues";
-const HELP: &str = "Usage: prscout <github-user> [--state all|open|merged|closed] [--limit 1..1000] [--repo OWNER/REPO] [--since YYYY-MM-DD] [--json]\nFetch recently updated public pull requests (default 100). No token or write access needed.";
+const HELP: &str = "Usage: prscout --version\n       prscout <github-user> [--state all|open|merged|closed] [--limit 1..1000] [--repo OWNER/REPO] [--since YYYY-MM-DD] [--json]\nFetch recently updated public pull requests (default 100). No token or write access needed.";
 
 fn valid_login(s: &str) -> bool {
     !s.is_empty()
@@ -103,35 +103,42 @@ fn parse_response(body: &[u8]) -> Result<Value, String> {
         json!({"total_count":total,"returned":result.len(),"incomplete_results":v["incomplete_results"].as_bool().unwrap_or(true),"pull_requests":result}),
     )
 }
+fn curl_command(q: &str, page: usize, per_page: usize) -> Command {
+    let mut command = Command::new("curl");
+    command.args([
+        // Ignore .curlrc: user configuration must not introduce credentials or redirects.
+        "--disable",
+        "--silent",
+        "--show-error",
+        "--fail-with-body",
+        "--proto",
+        "=https",
+        // Refuse TLS 1.0/1.1; curl retains normal certificate verification.
+        "--tlsv1.2",
+        "--max-time",
+        "20",
+        "--get",
+        API,
+        "--data-urlencode",
+        &format!("q={q}"),
+        "--data-urlencode",
+        "sort=updated",
+        "--data-urlencode",
+        "order=desc",
+        "--data-urlencode",
+        &format!("per_page={per_page}"),
+        "--data-urlencode",
+        &format!("page={page}"),
+        "-H",
+        "Accept: application/vnd.github+json",
+        "-A",
+        "PRScout/0.1",
+    ]);
+    command
+}
+
 fn fetch_page(q: &str, page: usize, per_page: usize) -> Result<Value, String> {
-    let output = Command::new("curl")
-        .args([
-            // Ignore .curlrc: user configuration must not introduce credentials or redirects.
-            "--disable",
-            "--silent",
-            "--show-error",
-            "--fail-with-body",
-            "--proto",
-            "=https",
-            "--max-time",
-            "20",
-            "--get",
-            API,
-            "--data-urlencode",
-            &format!("q={q}"),
-            "--data-urlencode",
-            "sort=updated",
-            "--data-urlencode",
-            "order=desc",
-            "--data-urlencode",
-            &format!("per_page={per_page}"),
-            "--data-urlencode",
-            &format!("page={page}"),
-            "-H",
-            "Accept: application/vnd.github+json",
-            "-A",
-            "PRScout/0.1",
-        ])
+    let output = curl_command(q, page, per_page)
         .output()
         .map_err(|e| format!("Could not run curl: {e}"))?;
     interpret_curl_output(output)
@@ -284,6 +291,11 @@ fn unicode_args(args: impl IntoIterator<Item = OsString>) -> Result<Vec<String>,
 }
 
 fn run() -> Result<(), String> {
+    let args = unicode_args(env::args_os().skip(1))?;
+    if args.len() == 1 && args[0] == "--version" {
+        println!("prscout {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
     let Some(Options {
         login,
         state,
@@ -291,7 +303,7 @@ fn run() -> Result<(), String> {
         format_json,
         repo,
         since,
-    }) = parse_args(unicode_args(env::args_os().skip(1))?)?
+    }) = parse_args(args)?
     else {
         println!("{HELP}");
         return Ok(());
@@ -349,6 +361,21 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn curl_transport_disables_config_and_requires_modern_https() {
+        let cmd = curl_command("is:pr is:public author:octocat", 1, 5);
+        let argv: Vec<_> = cmd.get_args().map(|arg| arg.to_string_lossy()).collect();
+        assert_eq!(argv.first().map(|v| v.as_ref()), Some("--disable"));
+        assert!(argv
+            .windows(2)
+            .any(|pair| pair[0] == "--proto" && pair[1] == "=https"));
+        assert!(argv.iter().any(|arg| arg == "--tlsv1.2"));
+        assert!(!argv
+            .iter()
+            .any(|arg| matches!(arg.as_ref(), "--insecure" | "-k" | "--location" | "-L")));
+        assert!(argv.iter().any(|arg| arg == API));
+    }
     #[cfg(unix)]
     #[test]
     fn malformed_os_arguments_return_error_instead_of_panicking() {
