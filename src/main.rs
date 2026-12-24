@@ -7,6 +7,10 @@ use std::{
 };
 
 const API: &str = "https://api.github.com/search/issues";
+const TLS12_CIPHERS: &str = "ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384";
+const TLS13_CIPHERS: &str =
+    "TLS_AES_128_GCM_SHA256:TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256";
+const TLS_CURVES: &str = "X25519:P-256:P-384";
 const HELP: &str = "Usage: prscout --version\n       prscout <github-user> [--state all|open|merged|closed] [--limit 1..1000] [--repo OWNER/REPO] [--since YYYY-MM-DD] [--json]\nFetch recently updated public pull requests (default 100). No token or write access needed.";
 
 fn valid_login(s: &str) -> bool {
@@ -115,6 +119,12 @@ fn curl_command(q: &str, page: usize, per_page: usize) -> Command {
         "=https",
         // Refuse TLS 1.0/1.1; curl retains normal certificate verification.
         "--tlsv1.2",
+        "--ciphers",
+        TLS12_CIPHERS,
+        "--tls13-ciphers",
+        TLS13_CIPHERS,
+        "--curves",
+        TLS_CURVES,
         "--max-time",
         "20",
         "--get",
@@ -132,7 +142,7 @@ fn curl_command(q: &str, page: usize, per_page: usize) -> Command {
         "-H",
         "Accept: application/vnd.github+json",
         "-A",
-        "PRScout/0.1",
+        concat!("PRScout/", env!("CARGO_PKG_VERSION")),
     ]);
     command
 }
@@ -371,6 +381,13 @@ mod tests {
             .windows(2)
             .any(|pair| pair[0] == "--proto" && pair[1] == "=https"));
         assert!(argv.iter().any(|arg| arg == "--tlsv1.2"));
+        for (flag, policy) in [
+            ("--ciphers", TLS12_CIPHERS),
+            ("--tls13-ciphers", TLS13_CIPHERS),
+            ("--curves", TLS_CURVES),
+        ] {
+            assert!(argv.windows(2).any(|p| p[0] == flag && p[1] == policy));
+        }
         assert!(!argv
             .iter()
             .any(|arg| matches!(arg.as_ref(), "--insecure" | "-k" | "--location" | "-L")));
