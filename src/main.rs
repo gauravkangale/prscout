@@ -2,7 +2,8 @@ use serde_json::{json, Value};
 use std::{
     collections::HashSet,
     env,
-    process::{Command, ExitCode},
+    ffi::OsString,
+    process::{Command, ExitCode, Output},
 };
 
 const API: &str = "https://api.github.com/search/issues";
@@ -133,13 +134,24 @@ fn fetch_page(q: &str, page: usize, per_page: usize) -> Result<Value, String> {
         ])
         .output()
         .map_err(|e| format!("Could not run curl: {e}"))?;
-    let parsed = parse_response(&output.stdout);
-    if !output.status.success() {
-        return Err(parsed
-            .err()
-            .unwrap_or_else(|| String::from_utf8_lossy(&output.stderr).trim().to_owned()));
+    interpret_curl_output(output)
+}
+
+fn interpret_curl_output(output: Output) -> Result<Value, String> {
+    if output.status.success() {
+        return parse_response(&output.stdout);
     }
-    parsed
+    // Prefer GitHub's actual API message; a transport error often has no JSON body.
+    if let Ok(body) = serde_json::from_slice::<Value>(&output.stdout) {
+        if let Some(message) = body["message"].as_str().filter(|s| !s.trim().is_empty()) {
+            return Err(message.to_owned());
+        }
+    }
+    let diagnostic = String::from_utf8_lossy(&output.stderr);
+    if !diagnostic.trim().is_empty() {
+        return Err(diagnostic.trim().to_owned());
+    }
+    Err(format!("curl failed ({})", output.status))
 }
 fn parse_limit(value: &str) -> Result<usize, String> {
     value
@@ -262,6 +274,15 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<Options>,
     }))
 }
 
+fn unicode_args(args: impl IntoIterator<Item = OsString>) -> Result<Vec<String>, String> {
+    args.into_iter()
+        .map(|arg| {
+            arg.into_string()
+                .map_err(|_| "Arguments must be valid Unicode".to_owned())
+        })
+        .collect()
+}
+
 fn run() -> Result<(), String> {
     let Some(Options {
         login,
@@ -270,7 +291,7 @@ fn run() -> Result<(), String> {
         format_json,
         repo,
         since,
-    }) = parse_args(env::args().skip(1))?
+    }) = parse_args(unicode_args(env::args_os().skip(1))?)?
     else {
         println!("{HELP}");
         return Ok(());
@@ -328,6 +349,47 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    #[test]
+    fn malformed_os_arguments_return_error_instead_of_panicking() {
+        use std::os::unix::ffi::OsStringExt;
+        assert_eq!(
+            unicode_args([OsString::from_vec(vec![0xff])]).unwrap_err(),
+            "Arguments must be valid Unicode"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn failed_curl_prefers_meaningful_diagnostics() {
+        use std::os::unix::process::ExitStatusExt;
+        let failure = |stdout: &[u8], stderr: &[u8]| Output {
+            status: std::process::ExitStatus::from_raw(6 << 8),
+            stdout: stdout.to_vec(),
+            stderr: stderr.to_vec(),
+        };
+        assert_eq!(
+            interpret_curl_output(failure(b"", b"curl: (6) Could not resolve host\n")).unwrap_err(),
+            "curl: (6) Could not resolve host"
+        );
+        assert_eq!(
+            interpret_curl_output(failure(
+                br#"{"message":"API rate limit exceeded"}"#,
+                b"HTTP 403"
+            ))
+            .unwrap_err(),
+            "API rate limit exceeded"
+        );
+        assert!(
+            interpret_curl_output(failure(b"<html>Bad Gateway</html>", b"HTTP 502"))
+                .unwrap_err()
+                .contains("502")
+        );
+        assert!(interpret_curl_output(failure(b"", b""))
+            .unwrap_err()
+            .contains("curl failed"));
+    }
+
     #[test]
     fn text_output_includes_the_update_timestamp() {
         let pr = json!({"state":"merged","title":"Fix bug","updated_at":"2026-12-24T01:02:03Z","url":"https://github.com/a/b/pull/1"});
