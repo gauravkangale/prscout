@@ -4,7 +4,7 @@ A read-only Rust CLI for tracking public GitHub pull requests across repositorie
 
 ## Run
 
-Requires Rust 1.87 or later and curl with TLS 1.2 or newer and an up-to-date CA trust store. No token, account login or payment is needed. PRScout restricts transport to HTTPS, retains certificate validation, and fails closed if the required TLS version is unavailable. The installed curl/TLS backend controls cipher and key parameters. Use a supported, updated curl installation.
+Requires Rust 1.87 or later and a maintained curl/TLS backend supporting TLS 1.2+, `--ciphers`, `--tls13-ciphers`, and `--curves`, with an up-to-date CA trust store. No token, account login or payment is needed. PRScout restricts transport to HTTPS, retains certificate validation, and fails closed if the required TLS version is unavailable. Transport permits only AES-128/256-GCM or ChaCha20-Poly1305 cipher suites and X25519/P-256/P-384 key-exchange groups; TLS 1.2 suites require ephemeral elliptic-curve key exchange. These choices exclude shorter symmetric keys and legacy protocols. Certificate validation remains delegated to the installed TLS backend; use a maintained build with standard certificate security policies. An unsupported policy fails instead of retrying with weaker flags.
 
 ```sh
 cargo run -- --version
