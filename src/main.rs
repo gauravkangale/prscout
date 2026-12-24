@@ -6,7 +6,7 @@ use std::{
 };
 
 const API: &str = "https://api.github.com/search/issues";
-const HELP: &str = "Usage: prscout <github-user> [--state all|open|merged|closed] [--limit 1..1000] [--json]\nFetch recently updated public pull requests (default 100). No token or write access needed.";
+const HELP: &str = "Usage: prscout <github-user> [--state all|open|merged|closed] [--limit 1..1000] [--repo OWNER/REPO] [--since YYYY-MM-DD] [--json]\nFetch recently updated public pull requests (default 100). No token or write access needed.";
 
 fn valid_login(s: &str) -> bool {
     !s.is_empty()
@@ -29,6 +29,51 @@ fn query(login: &str, state: &str) -> Result<String, String> {
     };
     Ok(format!("is:pr is:public author:{login}{filter}"))
 }
+fn repository_qualifier(repo: &str) -> Result<String, String> {
+    let (owner, name) = repo.split_once('/').ok_or("--repo requires OWNER/REPO")?;
+    if !valid_login(owner)
+        || name.is_empty()
+        || name.len() > 100
+        || matches!(name, "." | "..")
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    {
+        return Err("Invalid --repo: expected OWNER/REPO".into());
+    }
+    Ok(format!(" repo:{repo}"))
+}
+
+fn date_qualifier(date: &str) -> Result<String, String> {
+    let bytes = date.as_bytes();
+    let invalid = || "Invalid --since: expected a valid YYYY-MM-DD".to_owned();
+    if bytes.len() != 10
+        || bytes[4] != b'-'
+        || bytes[7] != b'-'
+        || !bytes
+            .iter()
+            .enumerate()
+            .all(|(i, b)| i == 4 || i == 7 || b.is_ascii_digit())
+    {
+        return Err(invalid());
+    }
+    let year: u32 = date[..4].parse().map_err(|_| invalid())?;
+    let month: u32 = date[5..7].parse().map_err(|_| invalid())?;
+    let day: u32 = date[8..].parse().map_err(|_| invalid())?;
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let max = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return Err(invalid()),
+    };
+    if year == 0 || day == 0 || day > max {
+        return Err(invalid());
+    }
+    Ok(format!(" updated:>={date}"))
+}
+
 fn parse_response(body: &[u8]) -> Result<Value, String> {
     let v: Value = serde_json::from_slice(body).map_err(|e| format!("Invalid JSON: {e}"))?;
     if let Some(msg) = v.get("message").and_then(Value::as_str) {
@@ -40,14 +85,15 @@ fn parse_response(body: &[u8]) -> Result<Value, String> {
     for item in items {
         let url = item["html_url"].as_str().ok_or("Missing PR URL")?;
         let title = item["title"].as_str().ok_or("Missing title")?;
-        let state = if item["pull_request"]["merged_at"].is_string() {
-            "merged"
-        } else {
-            match item["state"].as_str() {
-                Some("open") => "open",
-                Some("closed") => "closed",
-                _ => return Err("Unknown PR state".into()),
-            }
+        let pr = item["pull_request"]
+            .as_object()
+            .ok_or("Missing pull request metadata")?;
+        let merged = pr.get("merged_at").ok_or("Missing merge timestamp")?;
+        let state = match (item["state"].as_str(), merged) {
+            (Some("closed"), Value::String(date)) if !date.is_empty() => "merged",
+            (Some("open"), Value::Null) => "open",
+            (Some("closed"), Value::Null) => "closed",
+            _ => return Err("Invalid PR state or merge timestamp".into()),
         };
         let updated = item["updated_at"].as_str().ok_or("Missing update time")?;
         result.push(json!({"state":state,"title":title,"url":url,"updated_at":updated}));
@@ -59,9 +105,13 @@ fn parse_response(body: &[u8]) -> Result<Value, String> {
 fn fetch_page(q: &str, page: usize, per_page: usize) -> Result<Value, String> {
     let output = Command::new("curl")
         .args([
+            // Ignore .curlrc: user configuration must not introduce credentials or redirects.
+            "--disable",
             "--silent",
             "--show-error",
             "--fail-with-body",
+            "--proto",
+            "=https",
             "--max-time",
             "20",
             "--get",
@@ -148,28 +198,90 @@ fn collect_pages(
 }
 fn safe_display(s: &str) -> String {
     s.chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
+        .map(|c| if c.is_control() || matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}') { ' ' } else { c })
         .collect()
 }
-fn run() -> Result<(), String> {
-    let mut args = env::args().skip(1);
+#[derive(Debug, PartialEq, Eq)]
+struct Options {
+    login: String,
+    state: String,
+    limit: usize,
+    format_json: bool,
+    repo: Option<String>,
+    since: Option<String>,
+}
+
+fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<Options>, String> {
+    let mut args = args.into_iter();
     let login = args.next().ok_or(HELP)?;
     if login == "--help" || login == "-h" {
-        println!("{HELP}");
-        return Ok(());
+        return Ok(None);
     }
     let mut format_json = false;
-    let mut state = String::from("all");
-    let mut limit = 100;
+    let mut state = None;
+    let mut limit = None;
+    let mut repo = None;
+    let mut since = None;
     while let Some(arg) = args.next() {
         match arg.as_str() {
-            "--json" => format_json = true,
-            "--state" => state = args.next().ok_or("--state requires a value")?,
-            "--limit" => limit = parse_limit(&args.next().ok_or("--limit requires a value")?)?,
+            "--help" | "-h" => return Ok(None),
+            "--json" if !format_json => format_json = true,
+            "--state" if state.is_none() => {
+                state = Some(args.next().ok_or("--state requires a value")?)
+            }
+            "--limit" if limit.is_none() => {
+                limit = Some(parse_limit(
+                    &args.next().ok_or("--limit requires a value")?,
+                )?)
+            }
+            "--repo" if repo.is_none() => {
+                let value = args.next().ok_or("--repo requires a value")?;
+                repository_qualifier(&value)?;
+                repo = Some(value);
+            }
+            "--since" if since.is_none() => {
+                let value = args.next().ok_or("--since requires a value")?;
+                date_qualifier(&value)?;
+                since = Some(value);
+            }
+            "--json" | "--state" | "--limit" | "--repo" | "--since" => {
+                return Err(format!("Repeated argument: {arg}"))
+            }
             _ => return Err(format!("Unknown argument: {arg}")),
         }
     }
-    let q = query(&login, &state)?;
+    let state = state.unwrap_or_else(|| "all".to_owned());
+    query(&login, &state)?;
+    Ok(Some(Options {
+        login,
+        state,
+        limit: limit.unwrap_or(100),
+        format_json,
+        repo,
+        since,
+    }))
+}
+
+fn run() -> Result<(), String> {
+    let Some(Options {
+        login,
+        state,
+        limit,
+        format_json,
+        repo,
+        since,
+    }) = parse_args(env::args().skip(1))?
+    else {
+        println!("{HELP}");
+        return Ok(());
+    };
+    let mut q = query(&login, &state)?;
+    if let Some(repo) = &repo {
+        q.push_str(&repository_qualifier(repo)?);
+    }
+    if let Some(date) = &since {
+        q.push_str(&date_qualifier(date)?);
+    }
     let report = collect_pages(limit, |page, per_page| fetch_page(&q, page, per_page))?;
     if format_json {
         println!(
@@ -189,20 +301,25 @@ fn run() -> Result<(), String> {
         .as_array()
         .ok_or("Missing pull requests")?
     {
-        println!(
-            "\n[{}] {}\n  {}",
-            p["state"].as_str().unwrap_or("?"),
-            safe_display(p["title"].as_str().unwrap_or("")),
-            safe_display(p["url"].as_str().unwrap_or(""))
-        );
+        println!("{}", format_pr(p));
     }
     Ok(())
 }
+fn format_pr(p: &Value) -> String {
+    format!(
+        "\n[{}] {}\n  Updated: {}\n  {}",
+        safe_display(p["state"].as_str().unwrap_or("?")),
+        safe_display(p["title"].as_str().unwrap_or("")),
+        safe_display(p["updated_at"].as_str().unwrap_or("unknown")),
+        safe_display(p["url"].as_str().unwrap_or(""))
+    )
+}
+
 fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("PRScout: {e}");
+            eprintln!("PRScout: {}", safe_display(&e));
             ExitCode::FAILURE
         }
     }
@@ -211,6 +328,69 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn text_output_includes_the_update_timestamp() {
+        let pr = json!({"state":"merged","title":"Fix bug","updated_at":"2026-12-24T01:02:03Z","url":"https://github.com/a/b/pull/1"});
+        assert_eq!(
+            format_pr(&pr),
+            "\n[merged] Fix bug\n  Updated: 2026-12-24T01:02:03Z\n  https://github.com/a/b/pull/1"
+        );
+    }
+    #[test]
+    fn date_filter_validates_real_calendar_dates() {
+        for valid in ["2024-02-29", "2000-02-29", "2026-12-24"] {
+            assert_eq!(
+                date_qualifier(valid).unwrap(),
+                format!(" updated:>={valid}")
+            );
+        }
+        for invalid in [
+            "2025-02-29",
+            "1900-02-29",
+            "2026-04-31",
+            "2026-13-01",
+            "2026-00-01",
+            "0000-01-01",
+            "2026-01-00",
+            "2026-1-01",
+            "2026-01-01 is:private",
+            "日本語",
+        ] {
+            assert!(date_qualifier(invalid).is_err());
+        }
+    }
+    #[test]
+    fn repository_filter_rejects_query_injection() {
+        assert_eq!(
+            repository_qualifier("rust-lang/rust").unwrap(),
+            " repo:rust-lang/rust"
+        );
+        for invalid in ["repo", "a/", "a/b/c", "a/b is:private", "a/..", "a/\"b"] {
+            assert!(repository_qualifier(invalid).is_err());
+        }
+        let args = ["abc", "--repo", "rust-lang/rust"].map(str::to_owned);
+        assert_eq!(
+            parse_args(args).unwrap().unwrap().repo.as_deref(),
+            Some("rust-lang/rust")
+        );
+    }
+    #[test]
+    fn argument_parsing_detects_duplicates_and_help() {
+        let parse = |args: &[&str]| parse_args(args.iter().map(|s| s.to_string()));
+        assert_eq!(parse(&["abc", "--help"]).unwrap(), None);
+        assert_eq!(parse(&["-h"]).unwrap(), None);
+        for args in [
+            &["abc", "--json", "--json"][..],
+            &["abc", "--limit", "1", "--limit", "2"],
+            &["abc", "--state", "open", "--state", "merged"],
+            &["abc", "--state"],
+        ] {
+            assert!(parse(args).is_err());
+        }
+        let opts = parse(&["abc", "--json", "--limit", "20"]).unwrap().unwrap();
+        assert_eq!(opts.limit, 20);
+        assert!(opts.format_json);
+    }
     #[test]
     fn valid_and_invalid_login() {
         assert!(valid_login("gauravkangale"));
@@ -231,6 +411,23 @@ mod tests {
         let v = parse_response(br#"{"total_count":2,"incomplete_results":false,"items":[{"title":"A","html_url":"https://example.com/a","state":"closed","updated_at":"2026-01-01","pull_request":{"merged_at":"2026-01-01"}},{"title":"B","html_url":"https://example.com/b","state":"open","updated_at":"2026-01-01","pull_request":{"merged_at":null}}]}"#).unwrap();
         assert_eq!(v["pull_requests"][0]["state"], "merged");
         assert_eq!(v["pull_requests"][1]["state"], "open");
+    }
+    #[test]
+    fn malformed_pr_metadata_is_rejected() {
+        let base = json!({"title":"A","html_url":"https://github.com/a/b/pull/1","state":"open","updated_at":"2026-01-01"});
+        for meta in [
+            None,
+            Some(json!({})),
+            Some(json!({"merged_at":42})),
+            Some(json!({"merged_at":"2026-01-01"})),
+        ] {
+            let mut item = base.clone();
+            if let Some(meta) = meta {
+                item["pull_request"] = meta;
+            }
+            let page = json!({"total_count":1,"incomplete_results":false,"items":[item]});
+            assert!(parse_response(page.to_string().as_bytes()).is_err());
+        }
     }
     #[test]
     fn errors_and_empty_results() {
@@ -301,5 +498,7 @@ mod tests {
     #[test]
     fn control_chars_removed() {
         assert_eq!(safe_display("a\nb\x1bc"), "a b c");
+        assert_eq!(safe_display("a\u{202e}b\u{2066}c"), "a b c");
+        assert_eq!(safe_display("Élodie 日本語"), "Élodie 日本語");
     }
 }
