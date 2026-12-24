@@ -4,7 +4,7 @@ A read-only Rust CLI for tracking public GitHub pull requests across repositorie
 
 ## Run
 
-Requires Rust and curl. No token, account login or payment is needed.
+Requires Rust 1.87 or later and curl. No token, account login or payment is needed.
 
 ```sh
 cargo run -- gauravkangale
@@ -22,6 +22,7 @@ Use any valid username. Narrow results with `--repo OWNER/REPO` or `--since YYYY
 ```sh
 cargo test
 cargo fmt --check
+cargo clippy --locked --all-targets -- -D warnings
 ```
 
 Uses the GitHub REST [search endpoint](https://docs.github.com/en/rest/search/search) and [search qualifiers](https://docs.github.com/en/search-github/searching-on-github/searching-issues-and-pull-requests). Not affiliated with GitHub.
@@ -29,3 +30,9 @@ Uses the GitHub REST [search endpoint](https://docs.github.com/en/rest/search/se
 ## Support
 
 Report problems using the repository issue tracker. Initial implementation and tests were prepared with AI assistance.
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for changes and tests, and [SECURITY.md](SECURITY.md) for vulnerability reporting guidance.
+
+## License
+
+MIT; see [LICENSE](LICENSE).
