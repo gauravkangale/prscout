@@ -3,6 +3,7 @@ use std::{
     collections::HashSet,
     env,
     ffi::OsString,
+    io::{self, Write},
     process::{Command, ExitCode, Output},
 };
 
@@ -303,8 +304,11 @@ fn unicode_args(args: impl IntoIterator<Item = OsString>) -> Result<Vec<String>,
 fn run() -> Result<(), String> {
     let args = unicode_args(env::args_os().skip(1))?;
     if args.len() == 1 && args[0] == "--version" {
-        println!("prscout {}", env!("CARGO_PKG_VERSION"));
-        return Ok(());
+        return output_result(writeln!(
+            io::stdout().lock(),
+            "prscout {}",
+            env!("CARGO_PKG_VERSION")
+        ));
     }
     let Some(Options {
         login,
@@ -315,8 +319,7 @@ fn run() -> Result<(), String> {
         since,
     }) = parse_args(args)?
     else {
-        println!("{HELP}");
-        return Ok(());
+        return output_result(writeln!(io::stdout().lock(), "{HELP}"));
     };
     let mut q = query(&login, &state)?;
     if let Some(repo) = &repo {
@@ -326,27 +329,53 @@ fn run() -> Result<(), String> {
         q.push_str(&date_qualifier(date)?);
     }
     let report = collect_pages(limit, |page, per_page| fetch_page(&q, page, per_page))?;
+    let mut stdout = io::stdout().lock();
     if format_json {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?
-        );
-        return Ok(());
+        let text = serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?;
+        return output_result(writeln!(stdout, "{text}"));
     }
-    println!(
+    let items = report["pull_requests"]
+        .as_array()
+        .ok_or("Missing pull requests")?;
+    if report["incomplete_results"].as_bool() != Some(false) {
+        let _ = writeln!(
+            io::stderr().lock(),
+            "Search results may be incomplete or changed during pagination."
+        );
+    }
+    output_result(write_text_report(
+        &mut stdout,
+        &login,
+        &state,
+        &report,
+        items,
+    ))
+}
+
+fn output_result(result: io::Result<()>) -> Result<(), String> {
+    match result {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Ok(()),
+        Err(error) => Err(format!("Could not write output: {error}")),
+    }
+}
+
+fn write_text_report(
+    out: &mut impl Write,
+    login: &str,
+    state: &str,
+    report: &Value,
+    items: &[Value],
+) -> io::Result<()> {
+    writeln!(
+        out,
         "PRScout · @{login} · {state}\n{} returned / {} total public pull requests",
         report["returned"], report["total_count"]
-    );
-    if report["incomplete_results"].as_bool() != Some(false) {
-        eprintln!("Search results may be incomplete or changed during pagination.");
+    )?;
+    for p in items {
+        writeln!(out, "{}", format_pr(p))?;
     }
-    for p in report["pull_requests"]
-        .as_array()
-        .ok_or("Missing pull requests")?
-    {
-        println!("{}", format_pr(p));
-    }
-    Ok(())
+    out.flush()
 }
 fn format_pr(p: &Value) -> String {
     format!(
@@ -362,7 +391,7 @@ fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("PRScout: {}", safe_display(&e));
+            let _ = writeln!(io::stderr().lock(), "PRScout: {}", safe_display(&e));
             ExitCode::FAILURE
         }
     }
@@ -371,6 +400,42 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn early_closed_output_is_successful_but_other_io_errors_fail() {
+        assert!(output_result(Err(io::ErrorKind::BrokenPipe.into())).is_ok());
+        assert!(output_result(Err(io::ErrorKind::WriteZero.into())).is_err());
+        assert!(output_result(Ok(())).is_ok());
+    }
+
+    #[test]
+    fn text_report_propagates_write_failure_and_preserves_output() {
+        struct Closed;
+        impl Write for Closed {
+            fn write(&mut self, _buf: &[u8]) -> io::Result<usize> {
+                Err(io::ErrorKind::BrokenPipe.into())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let items = vec![
+            json!({"state":"open","title":"Fix bug","updated_at":"2026-12-27","url":"https://github.com/a/b/pull/1"}),
+        ];
+        let report = json!({"returned":1,"total_count":2});
+        assert_eq!(
+            write_text_report(&mut Closed, "abc", "all", &report, &items)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::BrokenPipe
+        );
+        let mut output = Vec::new();
+        write_text_report(&mut output, "abc", "all", &report, &items).unwrap();
+        assert_eq!(
+            String::from_utf8(output).unwrap(),
+            "PRScout · @abc · all\n1 returned / 2 total public pull requests\n\n[open] Fix bug\n  Updated: 2026-12-27\n  https://github.com/a/b/pull/1\n"
+        );
+    }
 
     #[test]
     fn curl_transport_disables_config_and_requires_modern_https() {
