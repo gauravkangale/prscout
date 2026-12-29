@@ -12,7 +12,7 @@ const TLS12_CIPHERS: &str = "ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-
 const TLS13_CIPHERS: &str =
     "TLS_AES_128_GCM_SHA256:TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256";
 const TLS_CURVES: &str = "X25519:P-256:P-384";
-const HELP: &str = "Usage: prscout --version\n       prscout <github-user> [--state all|open|merged|closed] [--limit 1..1000] [--repo OWNER/REPO] [--since YYYY-MM-DD] [--json]\nFetch recently updated public pull requests (default 100). No token or write access needed.";
+const HELP: &str = "Usage: prscout --version\n       prscout <github-user> [--state all|open|merged|closed] [--limit 1..1000] [--repo OWNER/REPO] [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--json|--csv]\nFetch recently updated public pull requests (default 100). No token or write access needed.";
 
 fn valid_login(s: &str) -> bool {
     !s.is_empty()
@@ -50,9 +50,9 @@ fn repository_qualifier(repo: &str) -> Result<String, String> {
     Ok(format!(" repo:{repo}"))
 }
 
-fn date_qualifier(date: &str) -> Result<String, String> {
+fn validate_date(date: &str, flag: &str) -> Result<(), String> {
     let bytes = date.as_bytes();
-    let invalid = || "Invalid --since: expected a valid YYYY-MM-DD".to_owned();
+    let invalid = || format!("Invalid {flag}: expected a valid YYYY-MM-DD");
     if bytes.len() != 10
         || bytes[4] != b'-'
         || bytes[7] != b'-'
@@ -77,7 +77,25 @@ fn date_qualifier(date: &str) -> Result<String, String> {
     if year == 0 || day == 0 || day > max {
         return Err(invalid());
     }
-    Ok(format!(" updated:>={date}"))
+    Ok(())
+}
+
+fn date_window(since: Option<&str>, until: Option<&str>) -> Result<String, String> {
+    if let Some(date) = since {
+        validate_date(date, "--since")?;
+    }
+    if let Some(date) = until {
+        validate_date(date, "--until")?;
+    }
+    match (since, until) {
+        (Some(start), Some(end)) if start > end => {
+            Err("--since must be on or before --until".to_owned())
+        }
+        (Some(start), Some(end)) => Ok(format!(" updated:{start}..{end}")),
+        (Some(start), None) => Ok(format!(" updated:>={start}")),
+        (None, Some(end)) => Ok(format!(" updated:<={end}")),
+        (None, None) => Ok(String::new()),
+    }
 }
 
 fn parse_response(body: &[u8]) -> Result<Value, String> {
@@ -237,8 +255,10 @@ struct Options {
     state: String,
     limit: usize,
     format_json: bool,
+    format_csv: bool,
     repo: Option<String>,
     since: Option<String>,
+    until: Option<String>,
 }
 
 fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<Options>, String> {
@@ -248,14 +268,19 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<Options>,
         return Ok(None);
     }
     let mut format_json = false;
+    let mut format_csv = false;
     let mut state = None;
     let mut limit = None;
     let mut repo = None;
     let mut since = None;
+    let mut until = None;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--help" | "-h" => return Ok(None),
-            "--json" if !format_json => format_json = true,
+            "--json" if !format_json && !format_csv => format_json = true,
+            "--csv" if !format_csv && !format_json => format_csv = true,
+            "--json" if format_csv => return Err("--json and --csv are mutually exclusive".into()),
+            "--csv" if format_json => return Err("--json and --csv are mutually exclusive".into()),
             "--state" if state.is_none() => {
                 state = Some(args.next().ok_or("--state requires a value")?)
             }
@@ -271,10 +296,15 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<Options>,
             }
             "--since" if since.is_none() => {
                 let value = args.next().ok_or("--since requires a value")?;
-                date_qualifier(&value)?;
+                validate_date(&value, "--since")?;
                 since = Some(value);
             }
-            "--json" | "--state" | "--limit" | "--repo" | "--since" => {
+            "--until" if until.is_none() => {
+                let value = args.next().ok_or("--until requires a value")?;
+                validate_date(&value, "--until")?;
+                until = Some(value);
+            }
+            "--json" | "--csv" | "--state" | "--limit" | "--repo" | "--since" | "--until" => {
                 return Err(format!("Repeated argument: {arg}"))
             }
             _ => return Err(format!("Unknown argument: {arg}")),
@@ -282,13 +312,16 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<Options>,
     }
     let state = state.unwrap_or_else(|| "all".to_owned());
     query(&login, &state)?;
+    date_window(since.as_deref(), until.as_deref())?;
     Ok(Some(Options {
         login,
         state,
         limit: limit.unwrap_or(100),
         format_json,
+        format_csv,
         repo,
         since,
+        until,
     }))
 }
 
@@ -315,8 +348,10 @@ fn run() -> Result<(), String> {
         state,
         limit,
         format_json,
+        format_csv,
         repo,
         since,
+        until,
     }) = parse_args(args)?
     else {
         return output_result(writeln!(io::stdout().lock(), "{HELP}"));
@@ -325,9 +360,7 @@ fn run() -> Result<(), String> {
     if let Some(repo) = &repo {
         q.push_str(&repository_qualifier(repo)?);
     }
-    if let Some(date) = &since {
-        q.push_str(&date_qualifier(date)?);
-    }
+    q.push_str(&date_window(since.as_deref(), until.as_deref())?);
     let report = collect_pages(limit, |page, per_page| fetch_page(&q, page, per_page))?;
     let mut stdout = io::stdout().lock();
     if format_json {
@@ -342,6 +375,17 @@ fn run() -> Result<(), String> {
             io::stderr().lock(),
             "Search results may be incomplete or changed during pagination."
         );
+    }
+    if format_csv {
+        let returned = report["returned"].as_u64().unwrap_or(0);
+        let total = report["total_count"].as_u64().unwrap_or(0);
+        if returned < total {
+            let _ = writeln!(
+                io::stderr().lock(),
+                "Exported {returned} of {total} matching pull requests."
+            );
+        }
+        return output_result(write_csv_report(&mut stdout, items));
     }
     output_result(write_text_report(
         &mut stdout,
@@ -377,6 +421,25 @@ fn write_text_report(
     }
     out.flush()
 }
+// Keep each untrusted value in one quoted cell and guard spreadsheet formula prefixes.
+fn csv_cell(value: &str) -> String {
+    let clean = safe_display(value);
+    let needs_guard = clean.trim_start().starts_with(['=', '+', '-', '@']);
+    let escaped = clean.replace('"', "\"\"");
+    let prefix = if needs_guard { "'" } else { "" };
+    format!("\"{prefix}{escaped}\"")
+}
+
+fn write_csv_report(out: &mut impl Write, items: &[Value]) -> io::Result<()> {
+    writeln!(out, "state,title,updated_at,url\r")?;
+    for item in items {
+        let cells = ["state", "title", "updated_at", "url"]
+            .map(|key| csv_cell(item[key].as_str().unwrap_or("")));
+        writeln!(out, "{}\r", cells.join(","))?;
+    }
+    out.flush()
+}
+
 fn format_pr(p: &Value) -> String {
     format!(
         "\n[{}] {}\n  Updated: {}\n  {}",
@@ -435,6 +498,37 @@ mod tests {
             String::from_utf8(output).unwrap(),
             "PRScout · @abc · all\n1 returned / 2 total public pull requests\n\n[open] Fix bug\n  Updated: 2026-12-27\n  https://github.com/a/b/pull/1\n"
         );
+    }
+
+    #[test]
+    fn csv_export_quotes_cells_and_guards_formula_prefixes() {
+        assert_eq!(csv_cell("Fix, \"tests\""), "\"Fix, \"\"tests\"\"\"");
+        for value in ["=1+1", "  +1", "-2", "@SUM(A1)", "\t=cmd", "\n=1+1"] {
+            assert!(csv_cell(value).starts_with("\"'"));
+        }
+        assert_eq!(csv_cell("test\nnext"), "\"test next\"");
+        let items = vec![
+            json!({"state":"merged","title":"Fix, \"tests\"","updated_at":"2026-12-29","url":"https://github.com/a/b/pull/1"}),
+        ];
+        let mut output = Vec::new();
+        write_csv_report(&mut output, &items).unwrap();
+        assert_eq!(String::from_utf8(output).unwrap(), "state,title,updated_at,url\r\n\"merged\",\"Fix, \"\"tests\"\"\",\"2026-12-29\",\"https://github.com/a/b/pull/1\"\r\n");
+        let mut empty = Vec::new();
+        write_csv_report(&mut empty, &[]).unwrap();
+        assert_eq!(empty, b"state,title,updated_at,url\r\n");
+    }
+
+    #[test]
+    fn csv_and_json_output_are_mutually_exclusive() {
+        let parse = |args: &[&str]| parse_args(args.iter().map(|s| s.to_string()));
+        assert!(parse(&["octocat", "--csv"]).unwrap().unwrap().format_csv);
+        for args in [
+            ["octocat", "--csv", "--json"],
+            ["octocat", "--json", "--csv"],
+            ["octocat", "--csv", "--csv"],
+        ] {
+            assert!(parse(&args).is_err());
+        }
     }
 
     #[test]
@@ -511,7 +605,7 @@ mod tests {
     fn date_filter_validates_real_calendar_dates() {
         for valid in ["2024-02-29", "2000-02-29", "2026-12-24"] {
             assert_eq!(
-                date_qualifier(valid).unwrap(),
+                date_window(Some(valid), None).unwrap(),
                 format!(" updated:>={valid}")
             );
         }
@@ -527,9 +621,36 @@ mod tests {
             "2026-01-01 is:private",
             "日本語",
         ] {
-            assert!(date_qualifier(invalid).is_err());
+            assert!(date_window(Some(invalid), None).is_err());
+            assert!(date_window(None, Some(invalid)).is_err());
         }
     }
+    #[test]
+    fn date_window_supports_inclusive_bounds_and_validates_order() {
+        assert_eq!(date_window(None, None).unwrap(), "");
+        assert_eq!(
+            date_window(None, Some("2026-12-29")).unwrap(),
+            " updated:<=2026-12-29"
+        );
+        assert_eq!(
+            date_window(Some("2026-12-01"), Some("2026-12-29")).unwrap(),
+            " updated:2026-12-01..2026-12-29"
+        );
+        assert_eq!(
+            date_window(Some("2026-12-29"), Some("2026-12-29")).unwrap(),
+            " updated:2026-12-29..2026-12-29"
+        );
+        assert!(date_window(Some("2026-12-30"), Some("2026-12-29")).is_err());
+        let parse = |args: &[&str]| parse_args(args.iter().map(|s| s.to_string()));
+        let opts = parse(&["octocat", "--until", "2026-12-29", "--since", "2026-12-01"])
+            .unwrap()
+            .unwrap();
+        assert_eq!(opts.until.as_deref(), Some("2026-12-29"));
+        assert!(parse(&["octocat", "--until"]).is_err());
+        assert!(parse(&["octocat", "--until", "2026-12-29", "--until", "2026-12-30"]).is_err());
+        assert!(parse(&["octocat", "--until", "2026-12-01", "--since", "2026-12-29"]).is_err());
+    }
+
     #[test]
     fn repository_filter_rejects_query_injection() {
         assert_eq!(
