@@ -20,10 +20,45 @@ cargo run -- gauravkangale --since 2026-12-01
 
 Use any valid username. Narrow results with `--repo OWNER/REPO` or `--since YYYY-MM-DD` (pull requests updated on or after the given date). Results contain title, status, update time and link, with JSON output for other tools. By default, the search fetches up to 100 recently updated public PRs. Pass `--limit 1..1000` to request more or fewer, subject to GitHub’s 1,000-result search cap; the reported total may be higher. Pagination avoids duplicate URLs and flags changing or incomplete results. GitHub's public REST API limits unauthenticated requests. PRScout reports API errors rather than inventing results. It never changes any repository, posts comments, or counts badges.
 
+## Reading a report
+
+The terminal report shows how many pull requests were returned out of the total public matches. A limit of 100 does not mean there are only 100 matching PRs.
+
+| State | Meaning |
+| --- | --- |
+| `open` | Open and not merged |
+| `merged` | Closed with a recorded merge timestamp |
+| `closed` | Closed without merging |
+
+`--since` filters the PR's **last update date**, not the date it was opened or merged. For example, a PR created in November and updated in December can match a December filter.
+
+For automation, use `--json`. An illustrative response containing one of two matching PRs (when `--limit 1` is used) looks like this:
+
+```json
+{
+  "total_count": 2,
+  "returned": 1,
+  "incomplete_results": false,
+  "pull_requests": [
+    {
+      "state": "merged",
+      "title": "Fix a documentation typo",
+      "url": "https://github.com/example/project/pull/42",
+      "updated_at": "2026-12-24T12:00:00Z"
+    }
+  ]
+}
+```
+
+- `total_count` is GitHub's reported number of matches on the first page; `returned` is the number of unique PRs included in this report.
+- `incomplete_results: true` signals a potentially incomplete or changing search result. Re-run after a delay and avoid treating it as a complete count.
+- A valid empty search returns an empty `pull_requests` array. An HTTP, transport, invalid argument, or malformed response error instead returns a nonzero exit code with a diagnostic on stderr.
+- The JSON example is synthetic. PRScout cannot retrieve private PRs or substitute for the GitHub contribution calendar.
+
 ## Verification
 
 ```sh
-cargo test
+cargo test --locked
 cargo fmt --check
 cargo clippy --locked --all-targets -- -D warnings
 ```
