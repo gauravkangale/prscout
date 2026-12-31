@@ -1,5 +1,6 @@
 # PRScout
 
+[![Rust CI](https://github.com/gauravkangale/prscout/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/gauravkangale/prscout/actions/workflows/ci.yml)
 [![OpenSSF Best Practices](https://www.bestpractices.dev/projects/18687/badge)](https://www.bestpractices.dev/projects/18687)
 
 A read-only Rust CLI for tracking public GitHub pull requests across repositories. Useful for open-source contributors who want to distinguish pending, merged and closed-unmerged work without switching among repositories.
@@ -19,6 +20,18 @@ cargo run -- gauravkangale --since 2026-12-01
 ```
 
 Use any valid username. Narrow results with `--repo OWNER/REPO` or `--since YYYY-MM-DD` (pull requests updated on or after the given date). Results contain title, status, update time and link, with JSON output for other tools. By default, the search fetches up to 100 recently updated public PRs. Pass `--limit 1..1000` to request more or fewer, subject to GitHub’s 1,000-result search cap; the reported total may be higher. Pagination avoids duplicate URLs and flags changing or incomplete results. GitHub's public REST API limits unauthenticated requests. PRScout reports API errors rather than inventing results. It never changes any repository, posts comments, or counts badges.
+
+## Install locally
+
+From a checkout of this repository, install the CLI into Cargo's binary directory:
+
+```sh
+cargo install --path . --locked
+prscout --version
+prscout gauravkangale --state merged
+```
+
+The installation uses the repository's lockfile and requires the same Rust and curl environment as the examples above. To remove the local executable, run `cargo uninstall prscout`.
 
 ## Reading a report
 
@@ -56,6 +69,10 @@ For automation, use `--json`. An illustrative response containing one of two mat
 - The JSON example is synthetic. PRScout cannot retrieve private PRs or substitute for the GitHub contribution calendar.
 
 ## Verification
+
+The live Rust CI badge links to the workflow runs on the default branch. Each run checks formatting, executes the locked test suite and treats Clippy warnings as errors. A green result means all three checks succeeded on the Linux runner; it is not a cross-platform compatibility guarantee or a security certification.
+
+To reproduce the checks from a local checkout:
 
 ```sh
 cargo test --locked
