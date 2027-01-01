@@ -202,6 +202,12 @@ fn collect_pages(
         let rows = result["pull_requests"]
             .as_array()
             .ok_or("Missing pull requests")?;
+        // Validate page size before truncating to the requested report limit.
+        // The count and page can disagree if the search changes mid-request.
+        let remaining = count.saturating_sub(((page - 1) * per_page) as u64);
+        if rows.len() as u64 > remaining.min(per_page as u64) {
+            incomplete = true;
+        }
         for row in rows {
             let url = row["url"].as_str().ok_or("Missing PR URL")?;
             if seen.insert(url.to_owned()) {
@@ -664,6 +670,26 @@ mod tests {
         })
         .unwrap();
         assert_eq!(result["returned"], 199);
+        assert_eq!(result["incomplete_results"], true);
+    }
+    #[test]
+    fn inconsistent_api_page_sizes_are_flagged_incomplete() {
+        // Detect more items than the API says exist, even when the requested
+        // limit hides extra rows from the final output.
+        for (total, limit, rows) in [(0, 1, 1), (1, 1, 2), (200, 100, 101)] {
+            let result = collect_pages(limit, |_, _| Ok(fake_page(total, 0..rows))).unwrap();
+            assert_eq!(
+                result["incomplete_results"], true,
+                "total={total}, limit={limit}, rows={rows}"
+            );
+        }
+        // The last page contains more results than the count allows.
+        let result = collect_pages(200, |page, _| {
+            Ok(fake_page(101, if page == 1 { 0..100 } else { 100..102 }))
+        })
+        .unwrap();
+        assert_eq!(result["returned"], 102);
+        assert_eq!(result["total_count"], 101);
         assert_eq!(result["incomplete_results"], true);
     }
     #[test]

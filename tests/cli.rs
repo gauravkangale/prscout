@@ -95,4 +95,16 @@ fn strict_mode_rejects_incomplete_reports_without_writing_stdout() {
     assert_eq!(report["incomplete_results"], false);
     assert_eq!(report["returned"], 1);
     assert_eq!(report["total_count"], 2);
+
+    // An inconsistent API count is unreliable even if the API itself reports
+    // incomplete_results=false. Strict reports must reject it before writing.
+    response["total_count"] = 0.into();
+    let output = run(&["abc", "--limit", "1", "--strict", "--json"], &response);
+    assert!(!output.status.success(), "{:?}", output);
+    assert!(output.stdout.is_empty());
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        stderr.contains("Search results may be incomplete"),
+        "{stderr}"
+    );
 }
