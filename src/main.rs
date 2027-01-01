@@ -12,7 +12,7 @@ const TLS12_CIPHERS: &str = "ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-
 const TLS13_CIPHERS: &str =
     "TLS_AES_128_GCM_SHA256:TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256";
 const TLS_CURVES: &str = "X25519:P-256:P-384";
-const HELP: &str = "Usage: prscout --version\n       prscout <github-user> [--state all|open|merged|closed] [--limit 1..1000] [--repo OWNER/REPO] [--since YYYY-MM-DD] [--json]\nFetch recently updated public pull requests (default 100). No token or write access needed.";
+const HELP: &str = "Usage: prscout --version\n       prscout <github-user> [--state all|open|merged|closed] [--limit 1..1000] [--repo OWNER/REPO] [--since YYYY-MM-DD] [--json] [--strict]\nFetch recently updated public pull requests (default 100). No token or write access needed.";
 
 fn valid_login(s: &str) -> bool {
     !s.is_empty()
@@ -237,6 +237,7 @@ struct Options {
     state: String,
     limit: usize,
     format_json: bool,
+    strict: bool,
     repo: Option<String>,
     since: Option<String>,
 }
@@ -248,6 +249,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<Options>,
         return Ok(None);
     }
     let mut format_json = false;
+    let mut strict = false;
     let mut state = None;
     let mut limit = None;
     let mut repo = None;
@@ -256,6 +258,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<Options>,
         match arg.as_str() {
             "--help" | "-h" => return Ok(None),
             "--json" if !format_json => format_json = true,
+            "--strict" if !strict => strict = true,
             "--state" if state.is_none() => {
                 state = Some(args.next().ok_or("--state requires a value")?)
             }
@@ -274,7 +277,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<Options>,
                 date_qualifier(&value)?;
                 since = Some(value);
             }
-            "--json" | "--state" | "--limit" | "--repo" | "--since" => {
+            "--json" | "--strict" | "--state" | "--limit" | "--repo" | "--since" => {
                 return Err(format!("Repeated argument: {arg}"))
             }
             _ => return Err(format!("Unknown argument: {arg}")),
@@ -287,6 +290,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<Options>,
         state,
         limit: limit.unwrap_or(100),
         format_json,
+        strict,
         repo,
         since,
     }))
@@ -315,6 +319,7 @@ fn run() -> Result<(), String> {
         state,
         limit,
         format_json,
+        strict,
         repo,
         since,
     }) = parse_args(args)?
@@ -329,6 +334,9 @@ fn run() -> Result<(), String> {
         q.push_str(&date_qualifier(date)?);
     }
     let report = collect_pages(limit, |page, per_page| fetch_page(&q, page, per_page))?;
+    if strict && report["incomplete_results"].as_bool() != Some(false) {
+        return Err("Search results may be incomplete or changed during pagination; strict mode withheld the report.".into());
+    }
     let mut stdout = io::stdout().lock();
     if format_json {
         let text = serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?;
@@ -552,6 +560,7 @@ mod tests {
         assert_eq!(parse(&["-h"]).unwrap(), None);
         for args in [
             &["abc", "--json", "--json"][..],
+            &["abc", "--strict", "--strict"],
             &["abc", "--limit", "1", "--limit", "2"],
             &["abc", "--state", "open", "--state", "merged"],
             &["abc", "--state"],
@@ -561,6 +570,8 @@ mod tests {
         let opts = parse(&["abc", "--json", "--limit", "20"]).unwrap().unwrap();
         assert_eq!(opts.limit, 20);
         assert!(opts.format_json);
+        assert!(!opts.strict);
+        assert!(parse(&["abc", "--strict"]).unwrap().unwrap().strict);
     }
     #[test]
     fn valid_and_invalid_login() {

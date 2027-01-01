@@ -14,6 +14,7 @@ cargo run -- --version
 cargo run -- gauravkangale
 cargo run -- gauravkangale --state open
 cargo run -- gauravkangale --state merged --json
+cargo run -- gauravkangale --state merged --json --strict
 cargo run -- gauravkangale --limit 250
 cargo run -- gauravkangale --repo layer5io/wasm-filters
 cargo run -- gauravkangale --since 2026-12-01
@@ -64,7 +65,7 @@ For automation, use `--json`. An illustrative response containing one of two mat
 ```
 
 - `total_count` is GitHub's reported number of matches on the first page; `returned` is the number of unique PRs included in this report.
-- `incomplete_results: true` signals a potentially incomplete or changing search result. Re-run after a delay and avoid treating it as a complete count.
+- `incomplete_results: true` signals a potentially incomplete or changing search result. Re-run after a delay and avoid treating it as a complete count. Add `--strict` when a script must reject such results: PRScout exits nonzero, prints a diagnostic to stderr and produces no report on stdout. This does not reject intentional truncation through `--limit` or change GitHub’s 1,000-result cap; compare `returned` and `total_count` if every matching PR is required.
 - A valid empty search returns an empty `pull_requests` array. An HTTP, transport, invalid argument, or malformed response error instead returns a nonzero exit code with a diagnostic on stderr.
 - The JSON example is synthetic. PRScout cannot retrieve private PRs or substitute for the GitHub contribution calendar.
 
